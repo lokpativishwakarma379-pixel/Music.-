@@ -1,0 +1,81 @@
+name: Build & Deploy Music Player
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Type Check & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate project directory
+        id: locate
+        run: |
+          PKG_PATH="$(find . -maxdepth 4 -name package.json -not -path '*/node_modules/*' -not -path '*/.git/*' | sort | head -n 1)"
+
+          if [ -z "$PKG_PATH" ]; then
+            ZIP_FILE="$(find . -maxdepth 3 -name '*.zip' -not -path '*/node_modules/*' -not -path '*/.git/*' | sort | head -n 1)"
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Extracting $ZIP_FILE ..."
+              mkdir -p .extracted-app
+              unzip -o -q "$ZIP_FILE" -d .extracted-app
+              PKG_PATH="$(find .extracted-app -maxdepth 4 -name package.json -not -path '*/node_modules/*' | sort | head -n 1)"
+            fi
+          fi
+
+          if [ -z "$PKG_PATH" ]; then
+            echo "::error::package.json nahi mila! Repo ke root me extracted project files (package.json, index.html, src/, etc.) upload karein."
+            echo "Files currently in repository root:"
+            ls -la
+            exit 1
+          fi
+
+          APP_DIR="$(dirname "$PKG_PATH")"
+          echo "Found package.json at: $PKG_PATH"
+          echo "Using APP_DIR=$APP_DIR"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Run type check (lint)
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run lint
+
+      - name: Build production app
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: music-player-dist
+          path: ${{ env.APP_DIR }}/dist
+          if-no-files-found: error
+          retention-days: 14
